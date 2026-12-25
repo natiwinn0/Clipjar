@@ -1,0 +1,6 @@
+node_modules
+.next
+bin
+public/ffmpeg
+.env*
+!.env.example
