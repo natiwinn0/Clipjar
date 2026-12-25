@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import Menu, { useSettings, read } from './Menu';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 
@@ -13,7 +14,9 @@ export default function Home() {
   const [len, setLen] = useState(0);
   const [start, setStart] = useState(0);
   const [end, setEnd] = useState(0);
+  const [prefs, setPref] = useSettings();
   const [type, setType] = useState('mp3');
+  useEffect(() => setType(prefs.format), [prefs.format]);
   const ff = useRef(null);
   const player = useRef(null);
 
@@ -35,17 +38,26 @@ export default function Home() {
     const r = await fetch('/api/info', { method: 'POST', body: JSON.stringify({ url }) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error);
-    setPost({ ...d, url });
+    const found = { ...d, url };
+    setPost(found);
+    const { auto, format } = read();
+    if (auto === 'off') return;
+    setBusy('Auto downloading…');
+    if (!found.video) return save(await get('image', found), 'jpg', found);
+    const v = await get('video', found);
+    setVideo(v);
+    if (auto === 'video') save(v, 'mp4', found);
+    else save(await convert(v, format), format, found);
   });
-  async function get(kind) {
-    const r = await fetch(`/api/file?kind=${kind}&url=${encodeURIComponent(post.url)}`);
+  async function get(kind, p = post) {
+    const r = await fetch(`/api/file?kind=${kind}&url=${encodeURIComponent(p.url)}`);
     if (!r.ok) throw new Error(await r.text());
     return r.blob();
   }
-  function save(blob, ext) {
+  function save(blob, ext, p = post) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${post.title.replace(/[^\p{L}\p{N} ]/gu, '').slice(0, 50) || 'clip'}.${ext}`;
+    a.download = `${p.title.replace(/[^\p{L}\p{N} ]/gu, '').slice(0, 50) || 'clip'}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     setMsg('Saved to your Downloads folder.');
@@ -56,8 +68,7 @@ export default function Home() {
   };
   const prepare = () => job('Getting the audio…', async () => setPreview(URL.createObjectURL(await getVideo())));
 
-  const saveAudio = () => job('Cutting your audio…', async () => {
-    if (end <= start) throw new Error('Set the end after the start.');
+  async function convert(source, format, from, to) {
     if (!ff.current) {
       const { FFmpeg } = await import('@ffmpeg/ffmpeg');
       const f = new FFmpeg();
@@ -66,17 +77,23 @@ export default function Home() {
       ff.current = f;
     }
     const f = ff.current;
-    await f.writeFile('in.mp4', new Uint8Array(await video.arrayBuffer()));
-    const out = `out.${type}`;
-    const codec = type === 'mp3' ? ['-c:a', 'libmp3lame', '-q:a', '2'] : ['-c:a', 'aac', '-b:a', '192k'];
-    const code = await f.exec(['-y', '-i', 'in.mp4', '-ss', String(start), '-to', String(end), '-vn', ...codec, out]);
+    await f.writeFile('in.mp4', new Uint8Array(await source.arrayBuffer()));
+    const out = `out.${format}`;
+    const codec = format === 'mp3' ? ['-c:a', 'libmp3lame', '-q:a', '2'] : ['-c:a', 'aac', '-b:a', '192k'];
+    const cut = to ? ['-ss', String(from), '-to', String(to)] : [];
+    const code = await f.exec(['-y', '-i', 'in.mp4', ...cut, '-vn', ...codec, out]);
     if (code !== 0) throw new Error('No audio could be taken from this video.');
-    save(new Blob([await f.readFile(out)], { type: type === 'mp3' ? 'audio/mpeg' : 'audio/mp4' }), type);
+    return new Blob([await f.readFile(out)], { type: format === 'mp3' ? 'audio/mpeg' : 'audio/mp4' });
+  }
+  const saveAudio = () => job('Cutting your audio…', async () => {
+    if (end <= start) throw new Error('Set the end after the start.');
+    save(await convert(video, type, start, end), type);
   });
 
   return (
     <main>
-      <h1>Clipjar</h1>
+      <header><Menu s={prefs} set={setPref} /><h1>Clipjar</h1></header>
+      {prefs.name && <p>Hi {prefs.name}</p>}
       <section className="glass">
         <input aria-label="Link" placeholder="Paste a TikTok or Facebook link" value={link} onChange={(e) => setLink(e.target.value)} />
         <button disabled={!!busy || !link} onClick={() => load(link)}>Find post</button>
